@@ -1,0 +1,119 @@
+{
+  "dataset_name": "Minvit Pharma fictional demonstration dataset",
+  "dataset_version": 1,
+  "currency": "INR",
+  "suppliers": [
+    {"name":"NutraCare Ingredients","contact_person":"Rahul Sharma","email":"orders@nutracare.example","phone":"9000000001","address":"Hyderabad, Telangana","materials":"Zinc gluconate, ferrous fumarate, multivitamin premix","notes":"Demonstration sample supplier; fictional business record."},
+    {"name":"ProNutri Supplies","contact_person":"Arjun Reddy","email":"sales@pronutri.example","phone":"9000000002","address":"Bengaluru, Karnataka","materials":"Whey protein, maltodextrin, flavouring agents","notes":"Demonstration sample supplier; fictional business record."},
+    {"name":"SafePack Industries","contact_person":"Priya Mehta","email":"orders@safepack.example","phone":"9000000003","address":"Vijayawada, Andhra Pradesh","materials":"HDPE bottles, caps, labels, cartons","notes":"Demonstration sample supplier; fictional business record."},
+    {"name":"VitaLiquid Ingredients","contact_person":"Kiran Kumar","email":"trade@vitaliquid.example","phone":"9000000004","address":"Chennai, Tamil Nadu","materials":"Vitamin premix, mineral premix, syrup base","notes":"Demonstration sample supplier; fictional business record."},
+    {"name":"AnimalNutra Solutions","contact_person":"Sneha Rao","email":"contact@animalnutra.example","phone":"9000000005","address":"Pune, Maharashtra","materials":"Animal vitamin premix, mineral supplements","notes":"Demonstration sample supplier; fictional business record."},
+    {"name":"BioNutrient Ingredients","contact_person":"Isha Menon","email":"quotes@bionutrient.example","phone":"9000000021","address":"Hyderabad, Telangana","materials":"Zinc gluconate, ferrous fumarate, vitamin and multivitamin premix","notes":"Demonstration sample supplier; fictional quote comparison vendor."},
+    {"name":"ProteinSource Ingredients","contact_person":"Naveen Rao","email":"sales@proteinsource.example","phone":"9000000022","address":"Bengaluru, Karnataka","materials":"Whey protein concentrate and protein powder ingredients","notes":"Demonstration sample supplier; fictional quote comparison vendor."},
+    {"name":"PackSure Pharma Packaging","contact_person":"Meera Nair","email":"trade@packsure.example","phone":"9000000023","address":"Vijayawada, Andhra Pradesh","materials":"HDPE bottles, caps, labels and cartons","notes":"Demonstration sample supplier; fictional quote comparison vendor."},
+    {"name":"VetVital Nutrition Inputs","contact_person":"Ajay Kulkarni","email":"quotes@vetvital.example","phone":"9000000024","address":"Pune, Maharashtra","materials":"Animal vitamin-mineral premix and mineral supplements","notes":"Demonstration sample supplier; fictional quote comparison vendor."}
+  ],
+  "raw_materials": [
+    {"name":"Zinc gluconate","unit":"kg","reorder_level":20,"notes":"Used for zinc tablet manufacturing."},
+    {"name":"Ferrous fumarate","unit":"kg","reorder_level":15,"notes":"Used for iron tablet manufacturing."},
+    {"name":"Multivitamin premix","unit":"kg","reorder_level":12,"notes":"Used for multivitamin tablets and vitamin syrups."},
+    {"name":"Whey protein","unit":"kg","reorder_level":50,"notes":"Used for protein powder manufacturing."},
+    {"name":"HDPE bottles, 100 ml","unit":"units","reorder_level":500,"notes":"Used for packaging vitamin syrups."},
+    {"name":"Vitamin premix","unit":"kg","reorder_level":10,"notes":"Invoice-referenced ingredient supplied by VitaLiquid Ingredients; fictional demo material."},
+    {"name":"Animal vitamin-mineral premix","unit":"kg","reorder_level":8,"notes":"Invoice-referenced ingredient supplied by AnimalNutra Solutions; fictional demo material."},
+    {"name":"Vitamin syrup base","unit":"kg","reorder_level":20,"notes":"Catalog material from VitaLiquid Ingredients for syrup recipes; fictional demo material."}
+  ],
+  "invoices": [
+    {"supplier":"NutraCare Ingredients","invoice_number":"NC-2601","invoice_date":"2026-12-02","due_date":"2027-01-01","material":"Zinc gluconate","quantity":50,"unit_price_inr":480},
+    {"supplier":"ProNutri Supplies","invoice_number":"PN-2602","invoice_date":"2026-12-05","due_date":"2027-01-04","material":"Whey protein","quantity":100,"unit_price_inr":950},
+    {"supplier":"SafePack Industries","invoice_number":"SP-2603","invoice_date":"2026-12-10","due_date":"2027-01-09","material":"HDPE bottles","quantity":1000,"unit_price_inr":9},
+    {"supplier":"VitaLiquid Ingredients","invoice_number":"VL-2604","invoice_date":"2026-12-14","due_date":"2027-01-13","material":"Vitamin premix","quantity":20,"unit_price_inr":1450},
+    {"supplier":"AnimalNutra Solutions","invoice_number":"AN-2605","invoice_date":"2026-12-18","due_date":"2027-01-17","material":"Animal vitamin-mineral premix","quantity":15,"unit_price_inr":1200}
+  ],
+  "supplier_payments": [
+    {"invoice_number":"NC-2601","payment_date":"2026-12-02","amount_inr":10000,"method":"Bank transfer","reference":"SAMPLE-NC-2601-PMT","notes":"Demonstration sample payment."},
+    {"invoice_number":"AN-2605","payment_date":"2026-12-18","amount_inr":5000,"method":"Bank transfer","reference":"SAMPLE-AN-2605-PMT","notes":"Demonstration sample payment."}
+  ],
+  "supplier_quotes": [
+    {"supplier":"NutraCare Ingredients","material":"Zinc gluconate","quoted_on":"2026-12-28","unit_price_inr":480,"quote_quantity":50,"discount_percent":1,"quality_rating":4.8,"delivery_days":7,"transport_cost_inr":650},
+    {"supplier":"BioNutrient Ingredients","material":"Zinc gluconate","quoted_on":"2026-12-28","unit_price_inr":495,"quote_quantity":50,"discount_percent":2,"quality_rating":4.5,"delivery_days":10,"transport_cost_inr":900},
+    {"supplier":"NutraCare Ingredients","material":"Ferrous fumarate","quoted_on":"2026-12-28","unit_price_inr":620,"quote_quantity":25,"discount_percent":1.5,"quality_rating":4.8,"delivery_days":7,"transport_cost_inr":700},
+    {"supplier":"BioNutrient Ingredients","material":"Ferrous fumarate","quoted_on":"2026-12-28","unit_price_inr":600,"quote_quantity":25,"discount_percent":1,"quality_rating":4.5,"delivery_days":11,"transport_cost_inr":900},
+    {"supplier":"NutraCare Ingredients","material":"Multivitamin premix","quoted_on":"2026-12-28","unit_price_inr":1550,"quote_quantity":20,"discount_percent":1.5,"quality_rating":4.7,"delivery_days":8,"transport_cost_inr":1100},
+    {"supplier":"BioNutrient Ingredients","material":"Multivitamin premix","quoted_on":"2026-12-28","unit_price_inr":1490,"quote_quantity":20,"discount_percent":1,"quality_rating":4.5,"delivery_days":12,"transport_cost_inr":1300},
+    {"supplier":"ProNutri Supplies","material":"Whey protein","quoted_on":"2026-12-28","unit_price_inr":950,"quote_quantity":100,"discount_percent":2,"quality_rating":4.8,"delivery_days":5,"transport_cost_inr":2500},
+    {"supplier":"ProteinSource Ingredients","material":"Whey protein","quoted_on":"2026-12-28","unit_price_inr":980,"quote_quantity":100,"discount_percent":3,"quality_rating":4.6,"delivery_days":7,"transport_cost_inr":1800},
+    {"supplier":"SafePack Industries","material":"HDPE bottles, 100 ml","quoted_on":"2026-12-28","unit_price_inr":9,"quote_quantity":1000,"discount_percent":0,"quality_rating":4.8,"delivery_days":5,"transport_cost_inr":700},
+    {"supplier":"PackSure Pharma Packaging","material":"HDPE bottles, 100 ml","quoted_on":"2026-12-28","unit_price_inr":8.6,"quote_quantity":1000,"discount_percent":1,"quality_rating":4.5,"delivery_days":8,"transport_cost_inr":500},
+    {"supplier":"VitaLiquid Ingredients","material":"Vitamin premix","quoted_on":"2026-12-28","unit_price_inr":1450,"quote_quantity":20,"discount_percent":2,"quality_rating":4.9,"delivery_days":6,"transport_cost_inr":900},
+    {"supplier":"BioNutrient Ingredients","material":"Vitamin premix","quoted_on":"2026-12-28","unit_price_inr":1420,"quote_quantity":20,"discount_percent":1,"quality_rating":4.5,"delivery_days":11,"transport_cost_inr":1300},
+    {"supplier":"AnimalNutra Solutions","material":"Animal vitamin-mineral premix","quoted_on":"2026-12-28","unit_price_inr":1200,"quote_quantity":15,"discount_percent":2,"quality_rating":4.9,"delivery_days":7,"transport_cost_inr":1000},
+    {"supplier":"VetVital Nutrition Inputs","material":"Animal vitamin-mineral premix","quoted_on":"2026-12-28","unit_price_inr":1160,"quote_quantity":15,"discount_percent":1,"quality_rating":4.5,"delivery_days":10,"transport_cost_inr":1200},
+    {"supplier":"VitaLiquid Ingredients","material":"Vitamin syrup base","quoted_on":"2026-12-28","unit_price_inr":220,"quote_quantity":100,"discount_percent":2,"quality_rating":4.8,"delivery_days":5,"transport_cost_inr":1500},
+    {"supplier":"BioNutrient Ingredients","material":"Vitamin syrup base","quoted_on":"2026-12-28","unit_price_inr":235,"quote_quantity":100,"discount_percent":3,"quality_rating":4.5,"delivery_days":9,"transport_cost_inr":1000}
+  ],
+  "product_material_requirements": [
+    {"product_name":"DEMO · Zinc Tablet Pack (100 tablets)","material":"Zinc gluconate","quantity_per_unit":0.05},
+    {"product_name":"DEMO · Iron Tablet Pack (100 tablets)","material":"Ferrous fumarate","quantity_per_unit":0.06},
+    {"product_name":"DEMO · Multivitamin Tablet Pack (100 tablets)","material":"Multivitamin premix","quantity_per_unit":0.035},
+    {"product_name":"DEMO · Protein Powder Pouch (1 kg)","material":"Whey protein","quantity_per_unit":0.65},
+    {"product_name":"DEMO · Children's Vitamin Syrup (100 ml bottle)","material":"Vitamin syrup base","quantity_per_unit":0.085},
+    {"product_name":"DEMO · Children's Vitamin Syrup (100 ml bottle)","material":"Vitamin premix","quantity_per_unit":0.001},
+    {"product_name":"DEMO · Children's Vitamin Syrup (100 ml bottle)","material":"HDPE bottles, 100 ml","quantity_per_unit":1},
+    {"product_name":"DEMO · Animal Nutrition Supplement (1 kg)","material":"Animal vitamin-mineral premix","quantity_per_unit":0.02}
+  ],
+  "inventory": [
+    {"material":"Zinc gluconate","quantity_on_hand":32,"updated_on":"2026-12-27"},
+    {"material":"Ferrous fumarate","quantity_on_hand":8,"updated_on":"2026-12-27"},
+    {"material":"Multivitamin premix","quantity_on_hand":18,"updated_on":"2026-12-27"},
+    {"material":"Whey protein","quantity_on_hand":80,"updated_on":"2026-12-27"},
+    {"material":"HDPE bottles, 100 ml","quantity_on_hand":1200,"updated_on":"2026-12-27"},
+    {"material":"Vitamin premix","quantity_on_hand":12,"updated_on":"2026-12-27"},
+    {"material":"Animal vitamin-mineral premix","quantity_on_hand":20,"updated_on":"2026-12-27"},
+    {"material":"Vitamin syrup base","quantity_on_hand":60,"updated_on":"2026-12-27"}
+  ],
+  "distributors": [
+    {"name":"Family Nutrition Supply","contact_person":"Vikram Rao","email":"vikram@familynutrition.example","phone":"9000000011","address":"Hyderabad, Telangana","notes":"Fictional demonstration data."},
+    {"name":"Regional Wellness Trade","contact_person":"Ananya Reddy","email":"ananya@regionalwellness.example","phone":"9000000012","address":"Vijayawada, Andhra Pradesh","notes":"Fictional demonstration data."},
+    {"name":"HealthFirst Distributors","contact_person":"Karthik Sharma","email":"karthik@healthfirst.example","phone":"9000000013","address":"Bengaluru, Karnataka","notes":"Fictional demonstration data."},
+    {"name":"NutriCare Wholesale","contact_person":"Sneha Patel","email":"sneha@nutricarewholesale.example","phone":"9000000014","address":"Chennai, Tamil Nadu","notes":"Fictional demonstration data."},
+    {"name":"VitaPlus Distribution","contact_person":"Arjun Kumar","email":"arjun@vitaplusdistribution.example","phone":"9000000015","address":"Pune, Maharashtra","notes":"Fictional demonstration data."}
+  ],
+  "distributor_orders": [
+    {"order_number":"DEMO-ORD-2101","distributor":"Family Nutrition Supply","order_date":"2026-09-25","product":"DEMO · Zinc Tablet Pack (100 tablets)","quantity":500,"unit_price_inr":145,"status_flow":["Confirmed","In Production","Delivered"],"delivered_date":"2026-10-01","payments":[{"date":"2026-10-01","type":"Advance","amount_inr":20000,"reference":"DEMO-PAY-2101-ADV"},{"date":"2026-11-25","type":"Settlement","amount_inr":52500,"reference":"DEMO-PAY-2101-SET"}]},
+    {"order_number":"DEMO-ORD-2102","distributor":"Regional Wellness Trade","order_date":"2026-12-20","product":"DEMO · Protein Powder Pouch (1 kg)","quantity":600,"unit_price_inr":1100,"status_flow":["Confirmed","In Production"],"payments":[{"date":"2026-12-21","type":"Advance","amount_inr":200000,"reference":"DEMO-PAY-2102-ADV"}]},
+    {"order_number":"DEMO-ORD-2103","distributor":"HealthFirst Distributors","order_date":"2026-12-21","product":"DEMO · Children's Vitamin Syrup (100 ml bottle)","quantity":1500,"unit_price_inr":180,"status_flow":[],"payments":[]},
+    {"order_number":"DEMO-ORD-2104","distributor":"VitaPlus Distribution","order_date":"2026-09-25","product":"DEMO · Animal Nutrition Supplement (1 kg)","quantity":500,"unit_price_inr":420,"status_flow":["Confirmed","In Production","Delivered"],"delivered_date":"2026-10-01","payments":[{"date":"2026-10-01","type":"Advance","amount_inr":25000,"reference":"DEMO-PAY-2104-ADV"},{"date":"2026-12-10","type":"Settlement","amount_inr":185000,"reference":"DEMO-PAY-2104-SET"}]},
+    {"order_number":"DEMO-ORD-2105","distributor":"NutriCare Wholesale","order_date":"2026-12-10","product":"DEMO · Zinc Tablet Pack (100 tablets)","quantity":300,"unit_price_inr":145,"status_flow":["Cancelled"],"cancel_reason":"Fictional demo cancellation before an advance was received; no refund was due.","payments":[]},
+    {"order_number":"DEMO-ORD-2106","distributor":"NutriCare Wholesale","order_date":"2026-12-23","product":"DEMO · Iron Tablet Pack (100 tablets)","quantity":300,"unit_price_inr":150,"status_flow":["Confirmed"],"payments":[{"date":"2026-12-23","type":"Advance","amount_inr":"advance_required","reference":"DEMO-PAY-2106-ADV"}]}
+  ],
+  "expenses": [
+    {"expense_date":"2026-12-05","category":"Raw materials","description":"Purchase of zinc and iron ingredients","amount_inr":24000},
+    {"expense_date":"2026-12-08","category":"Packaging","description":"Purchase of bottles, caps and labels","amount_inr":12000},
+    {"expense_date":"2026-12-12","category":"Manufacturing","description":"Tablet production and processing costs","amount_inr":18000},
+    {"expense_date":"2026-12-18","category":"Transportation","description":"Delivery of raw materials from suppliers","amount_inr":5500},
+    {"expense_date":"2026-12-22","category":"Utilities","description":"Electricity and water charges for manufacturing","amount_inr":8500}
+  ],
+  "budgets": [
+    {"period_type":"Monthly","period_key":"2026-12","category":"Raw materials","amount_inr":150000},
+    {"period_type":"Monthly","period_key":"2026-12","category":"Packaging","amount_inr":80000},
+    {"period_type":"Monthly","period_key":"2026-12","category":"Manufacturing","amount_inr":100000},
+    {"period_type":"Monthly","period_key":"2026-12","category":"Transportation","amount_inr":25000},
+    {"period_type":"Monthly","period_key":"2026-12","category":"Utilities","amount_inr":30000},
+    {"period_type":"Yearly","period_key":"2026","category":"Raw materials","amount_inr":1800000},
+    {"period_type":"Yearly","period_key":"2026","category":"Packaging","amount_inr":960000},
+    {"period_type":"Yearly","period_key":"2026","category":"Manufacturing","amount_inr":1200000},
+    {"period_type":"Yearly","period_key":"2026","category":"Transportation","amount_inr":300000},
+    {"period_type":"Yearly","period_key":"2026","category":"Utilities","amount_inr":360000}
+  ],
+  "business_settings": {
+    "advance_material_coverage_percent": 100,
+    "cancellation_refund_percent": 100,
+    "cancellation_fee": 0,
+    "large_order_threshold_inr": 250000
+  },
+  "production_plan_examples": [
+    {"order_number":"DEMO-ORD-2106","expected_status":"Confirmed","description":"Fully funded iron tablet order; 18 kg ferrous fumarate demand against 8 kg sample inventory, showing a 10 kg shortage."},
+    {"order_number":"DEMO-ORD-2102","expected_status":"In Production","description":"Large protein order with an advance below the configured requirement; the existing rules flag it and hold it out of the recommended confirmed commitment total."}
+  ]
+}

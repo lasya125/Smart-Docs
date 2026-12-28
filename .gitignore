@@ -26,6 +26,7 @@ secrets.toml
 *.pem
 *.key
 credentials.json
+.minvit_demo_seed_v*.complete
 
 # OS/editor files
 .DS_Store

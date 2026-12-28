@@ -18,7 +18,9 @@ python -m pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The app opens at <http://localhost:8501> by default. On first run it creates `business.db` in the project directory. Database files are local and excluded from Git; back them up separately if you need to preserve business records.
+The app opens at <http://localhost:8501> by default. On first run it creates `business.db` in the project directory and initializes the fictional demonstration dataset from `sample_data.json`. Seeding is additive and idempotent: existing records are not replaced, and restarts do not create duplicates. The Clear all database records action still leaves the database empty after reset.
+
+Database files are local and excluded from Git. The fictional dataset source is included in the repository so a fresh Streamlit Community Cloud deployment can initialize it. Back up any business records separately if you need to preserve them.
 
 ## Data and privacy
 
