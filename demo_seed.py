@@ -55,6 +55,7 @@ def _contains_only_demo_records(con) -> bool:
         ("supplier_payments", "SELECT COUNT(*) FROM supplier_payments WHERE lower(notes) NOT LIKE '%demonstration sample payment%'"),
         ("order_payments", "SELECT COUNT(*) FROM order_payments WHERE reference NOT LIKE 'DEMO-PAY-%'"),
         ("order_status_history", "SELECT COUNT(*) FROM order_status_history h JOIN distributor_orders o ON o.id=h.order_id WHERE o.order_number NOT LIKE 'DEMO-ORD-%'"),
+        ("invoice_verifications", "SELECT COUNT(*) FROM invoice_verifications v JOIN invoices i ON i.id=v.invoice_id WHERE i.is_demo=0"),
     ]
     for table, sql in checks:
         if _count(con, table) and int(con.execute(sql).fetchone()[0]):

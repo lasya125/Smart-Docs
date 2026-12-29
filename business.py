@@ -138,11 +138,100 @@ def save_supplier_quote(data: dict, db_path: str | Path = DB_PATH) -> int:
     price, quantity = float(data["unit_price"]), float(data["quote_quantity"])
     discount, quality = float(data.get("discount_percent", 0)), float(data.get("quality_rating", 3))
     transport, delivery = float(data.get("transport_cost", 0)), int(data.get("delivery_days", 7))
-    if price < 0 or quantity <= 0 or not 0 <= discount <= 100 or not 1 <= quality <= 5 or transport < 0 or delivery < 0:
+    moq = float(data.get("minimum_order_quantity", quantity))
+    if price < 0 or quantity <= 0 or not 0 <= discount <= 100 or not 1 <= quality <= 5 or transport < 0 or delivery < 0 or moq < 0:
         raise BusinessError("Check the quote values: quantity must be positive, quality 1–5, and costs/discount/delivery valid.")
     with connect(db_path) as con:
-        cur = con.execute("INSERT INTO supplier_quotes(supplier_id,material_id,quoted_on,unit_price,quote_quantity,discount_percent,quality_rating,delivery_days,transport_cost,notes) VALUES(?,?,?,?,?,?,?,?,?,?)", (int(data["supplier_id"]), int(data["material_id"]), str(data["quoted_on"]), price, quantity, discount, quality, delivery, transport, str(data.get("notes", "")).strip()))
+        cur = con.execute("INSERT INTO supplier_quotes(supplier_id,material_id,quoted_on,unit_price,quote_quantity,discount_percent,quality_rating,delivery_days,transport_cost,notes,is_approved,minimum_order_quantity,payment_terms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (int(data["supplier_id"]), int(data["material_id"]), str(data["quoted_on"]), price, quantity, discount, quality, delivery, transport, str(data.get("notes", "")).strip(), int(bool(data.get("is_approved", False))), moq, str(data.get("payment_terms", "")).strip()))
         return int(cur.lastrowid)
+
+
+def set_supplier_quote_approval(quote_id: int, approved: bool = True, db_path: str | Path = DB_PATH) -> None:
+    """Mark a quotation as reviewed for invoice verification."""
+    with connect(db_path) as con:
+        cur = con.execute("UPDATE supplier_quotes SET is_approved=? WHERE id=?", (int(bool(approved)), int(quote_id)))
+        if cur.rowcount == 0:
+            raise BusinessError("Supplier quotation not found.")
+
+
+def _normalise_material_name(value: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", " ", str(value).casefold()).strip()
+
+
+def supplier_quotes_for_invoice(invoice_id: int, approved_only: bool = False, db_path: str | Path = DB_PATH) -> list[dict]:
+    """Return same-supplier quotations whose material name matches the invoice."""
+    with connect(db_path) as con:
+        invoice = con.execute("SELECT supplier_id,material FROM invoices WHERE id=?", (int(invoice_id),)).fetchone()
+        if invoice is None:
+            raise BusinessError("Invoice not found.")
+        rows = con.execute("""SELECT q.*,s.name AS supplier,m.name AS quote_material,m.unit
+            FROM supplier_quotes q JOIN suppliers s ON s.id=q.supplier_id
+            JOIN raw_materials m ON m.id=q.material_id
+            WHERE q.supplier_id=? AND (?=0 OR q.is_approved=1)
+            ORDER BY q.quoted_on DESC,q.id DESC""", (int(invoice["supplier_id"]), int(bool(approved_only)))).fetchall()
+    invoice_material = _normalise_material_name(invoice["material"])
+    matches = []
+    for row in rows:
+        quote_material = _normalise_material_name(row["quote_material"])
+        if invoice_material == quote_material or invoice_material in quote_material or quote_material in invoice_material:
+            matches.append(dict(row))
+    return matches
+
+
+def verify_invoice_against_quote(invoice_id: int, quote_id: int, db_path: str | Path = DB_PATH) -> int:
+    """Save an immutable comparison snapshot against an approved matching quote."""
+    with connect(db_path) as con:
+        row = con.execute("""SELECT i.id invoice_id,i.supplier_id,i.material,i.quantity invoice_quantity,
+            i.unit_price invoice_unit_price,i.total_amount invoice_total,
+            q.id quote_id,q.supplier_id quote_supplier_id,m.name quote_material,
+            q.quote_quantity,q.unit_price quote_unit_price,q.discount_percent
+            FROM invoices i JOIN supplier_quotes q ON q.id=?
+            JOIN raw_materials m ON m.id=q.material_id WHERE i.id=?""", (int(quote_id), int(invoice_id))).fetchone()
+    if row is None:
+        raise BusinessError("Invoice or supplier quotation not found.")
+    if row["supplier_id"] != row["quote_supplier_id"]:
+        raise BusinessError("Choose a quotation from the invoice's supplier.")
+    if not _normalise_material_name(row["material"]) or not (
+        _normalise_material_name(row["material"]) == _normalise_material_name(row["quote_material"])
+        or _normalise_material_name(row["material"]) in _normalise_material_name(row["quote_material"])
+        or _normalise_material_name(row["quote_material"]) in _normalise_material_name(row["material"])
+    ):
+        raise BusinessError("The quotation material does not match the invoice material.")
+    with connect(db_path) as con:
+        approved = con.execute("SELECT is_approved FROM supplier_quotes WHERE id=?", (int(quote_id),)).fetchone()
+    if approved is None or not approved["is_approved"]:
+        raise BusinessError("Approve this supplier quotation before verifying the invoice.")
+
+    expected_price = round(float(row["quote_unit_price"]) * (1 - float(row["discount_percent"]) / 100), 4)
+    quantity_difference = round(float(row["invoice_quantity"]) - float(row["quote_quantity"]), 4)
+    unit_price_difference = round(float(row["invoice_unit_price"]) - expected_price, 4)
+    reference_total = round(float(row["quote_quantity"]) * expected_price, 2)
+    invoice_total = round(float(row["invoice_total"]), 2)
+    potential_extra = round(max(0.0, invoice_total - reference_total), 2)
+    mismatch = abs(quantity_difference) > 0.0001 or abs(unit_price_difference) > 0.005
+    status = "Needs review" if mismatch else "No discrepancy"
+
+    with connect(db_path) as con:
+        cur = con.execute("""INSERT INTO invoice_verifications(
+            invoice_id,supplier_quote_id,invoice_quantity,reference_quantity,quantity_difference,
+            invoice_unit_price,reference_unit_price,unit_price_difference,invoice_total,
+            reference_total,potential_extra_amount,status)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (
+            int(invoice_id), int(quote_id), float(row["invoice_quantity"]), float(row["quote_quantity"]),
+            quantity_difference, float(row["invoice_unit_price"]), expected_price,
+            unit_price_difference, invoice_total, reference_total, potential_extra, status,
+        ))
+        return int(cur.lastrowid)
+
+
+def resolve_invoice_verification(verification_id: int, resolution_note: str = "", db_path: str | Path = DB_PATH) -> None:
+    with connect(db_path) as con:
+        cur = con.execute("""UPDATE invoice_verifications
+            SET status='Resolved',resolution_note=?,resolved_at=CURRENT_TIMESTAMP
+            WHERE id=? AND status='Needs review'""", (resolution_note.strip(), int(verification_id)))
+        if cur.rowcount == 0:
+            raise BusinessError("Open invoice discrepancy not found.")
 
 
 def recommend_suppliers(material_id: int, db_path: str | Path = DB_PATH) -> list[dict]:
@@ -160,6 +249,8 @@ def recommend_suppliers(material_id: int, db_path: str | Path = DB_PATH) -> list
     offers = [dict(row) for row in newest.values()]
     for row in offers:
         row["landed_unit_cost"] = row["unit_price"] * (1 - row["discount_percent"] / 100) + row["transport_cost"] / row["quote_quantity"]
+        comparison_quantity = row["minimum_order_quantity"] or row["quote_quantity"]
+        row["total_purchasing_cost"] = comparison_quantity * row["unit_price"] * (1 - row["discount_percent"] / 100) + row["transport_cost"]
     ranges = {key: (min(row[key] for row in offers), max(row[key] for row in offers)) for key in ("landed_unit_cost", "delivery_days", "transport_cost")}
     for row in offers:
         def lower_is_better(key):
@@ -250,9 +341,8 @@ def create_distributor_order(distributor_id: int, order_number: str, order_date:
         material_cost += cost
         item_rows.append((product, qty, price, cost))
     with connect(db_path) as con:
-        setting = con.execute("SELECT setting_value FROM business_settings WHERE setting_key='advance_material_coverage_percent'").fetchone()
-        coverage = float(setting[0]) if setting else 100.0
-        advance = round(material_cost * coverage / 100, 2)
+        # Production confirmation requires full funding of the estimated raw-material bill.
+        advance = round(material_cost, 2)
         try:
             cur = con.execute("INSERT INTO distributor_orders(distributor_id,order_number,order_date,total_value,estimated_material_cost,advance_required) VALUES(?,?,?,?,?,?)", (int(distributor_id), order_number.strip(), order_date, round(total_value,2), round(material_cost,2), advance))
         except Exception as exc:
@@ -270,9 +360,19 @@ def set_order_status(order_id: int, status: str, event_date: str | None = None, 
     if status not in statuses:
         raise BusinessError("Choose Pending, Confirmed, In Production, or Delivered. Use cancellation policy to cancel.")
     with connect(db_path) as con:
-        previous = con.execute("SELECT status FROM distributor_orders WHERE id=?", (int(order_id),)).fetchone()
+        previous = con.execute("SELECT status,estimated_material_cost,advance_verified FROM distributor_orders WHERE id=?", (int(order_id),)).fetchone()
         if previous is None:
             raise BusinessError("Order not found or already cancelled.")
+        if status in {"Confirmed", "In Production", "Delivered"}:
+            received = con.execute("SELECT COALESCE(SUM(CASE WHEN payment_type='Refund' THEN -amount ELSE amount END),0) FROM order_payments WHERE order_id=?", (int(order_id),)).fetchone()[0]
+            if received + .005 < float(previous["estimated_material_cost"]):
+                raise BusinessError("The full required raw-material advance must be received before confirming production.")
+            if not previous["advance_verified"]:
+                raise BusinessError("Verify the received raw-material advance before confirming production.")
+        if status == "In Production" and previous["status"] not in {"Confirmed", "In Production"}:
+            raise BusinessError("Confirm the fully funded order before starting production.")
+        if status == "Delivered" and previous["status"] not in {"In Production", "Delivered"}:
+            raise BusinessError("Move the confirmed order to In Production before marking it delivered.")
         if status == "Delivered":
             delivered = event_date or date.today().isoformat()
             due = (date.fromisoformat(delivered) + timedelta(days=60)).isoformat()
@@ -294,10 +394,89 @@ def cancel_distributor_order(order_id: int, db_path: str | Path = DB_PATH, reaso
         received = con.execute("SELECT COALESCE(SUM(CASE WHEN payment_type='Refund' THEN -amount ELSE amount END),0) FROM order_payments WHERE order_id=?", (int(order_id),)).fetchone()[0]
         policy = {"cancellation_refund_percent":100.0,"cancellation_fee":0.0}
         policy.update({row["setting_key"]:float(row["setting_value"]) for row in con.execute("SELECT setting_key,setting_value FROM business_settings")})
-        refund = max(0.0, min(received, received * policy["cancellation_refund_percent"] / 100 - policy["cancellation_fee"]))
-        con.execute("UPDATE distributor_orders SET status='Cancelled',cancellation_refund_due=?,cancellation_fee=?,cancellation_refund_percent=? WHERE id=?", (round(refund,2), policy["cancellation_fee"], policy["cancellation_refund_percent"], int(order_id)))
-        con.execute("INSERT INTO order_status_history(order_id,from_status,to_status,note) VALUES(?,?,'Cancelled',?)", (int(order_id),order["status"],reason.strip() or "Cancellation recorded by user"))
+        material_cost = con.execute("SELECT COALESCE(SUM(purchased_cost),0) FROM order_material_tracking WHERE order_id=?", (int(order_id),)).fetchone()[0]
+        policy_refund = max(0.0, min(received, received * policy["cancellation_refund_percent"] / 100 - policy["cancellation_fee"]))
+        adjustment = min(float(material_cost), policy_refund)
+        refund = max(0.0, policy_refund - adjustment)
+        con.execute("UPDATE distributor_orders SET status='Cancelled',cancellation_refund_due=?,cancellation_fee=?,cancellation_refund_percent=?,cancellation_material_cost=?,cancellation_adjustment_amount=? WHERE id=?", (round(refund,2), policy["cancellation_fee"], policy["cancellation_refund_percent"], round(float(material_cost),2), round(adjustment,2), int(order_id)))
+        detail = f"; purchased material cost {material_cost:.2f}, proposed adjustment {adjustment:.2f}, refund review {refund:.2f}"
+        con.execute("INSERT INTO order_status_history(order_id,from_status,to_status,note) VALUES(?,?,'Cancelled',?)", (int(order_id),order["status"],(reason.strip() or "Cancellation recorded by user") + detail))
         return round(refund,2)
+
+
+def verify_order_advance(order_id: int, db_path: str | Path = DB_PATH) -> None:
+    """Mark a fully received required raw-material advance as reviewed by a person."""
+    with connect(db_path) as con:
+        order = con.execute("SELECT estimated_material_cost,status FROM distributor_orders WHERE id=?", (int(order_id),)).fetchone()
+        if order is None or order["status"] == "Cancelled":
+            raise BusinessError("Active order not found.")
+        received = con.execute("SELECT COALESCE(SUM(CASE WHEN payment_type='Refund' THEN -amount ELSE amount END),0) FROM order_payments WHERE order_id=?", (int(order_id),)).fetchone()[0]
+        if float(received) + .005 < float(order["estimated_material_cost"]):
+            raise BusinessError("The full required raw-material advance has not been received.")
+        con.execute("UPDATE distributor_orders SET advance_verified=1 WHERE id=?", (int(order_id),))
+
+
+def get_order_payment_issues(db_path: str | Path = DB_PATH) -> list[dict]:
+    """List active confirmed/production orders that fail the current payment gate.
+
+    This is a read-only legacy-data audit. It never changes order status or payments.
+    """
+    with connect(db_path) as con:
+        rows = con.execute("""SELECT o.id,o.order_number,o.status,d.name AS distributor,
+            o.estimated_material_cost AS required_advance,o.advance_verified,
+            COALESCE(SUM(CASE WHEN p.payment_type='Refund' THEN -p.amount ELSE p.amount END),0) AS amount_received
+            FROM distributor_orders o JOIN distributors d ON d.id=o.distributor_id
+            LEFT JOIN order_payments p ON p.order_id=o.id
+            WHERE o.status IN ('Confirmed','In Production') GROUP BY o.id ORDER BY o.order_date,o.order_number""").fetchall()
+    issues = []
+    for row in rows:
+        remaining = max(0.0,float(row["required_advance"])-float(row["amount_received"]))
+        reasons = []
+        if remaining > .005:
+            reasons.append("Required raw-material advance is incomplete")
+        if not row["advance_verified"]:
+            reasons.append("Advance has not been manually verified")
+        if reasons:
+            issues.append({**dict(row),"remaining_amount":round(remaining,2),"payment_status":"; ".join(reasons)})
+    return issues
+
+
+def order_material_breakdown(order_id: int, db_path: str | Path = DB_PATH) -> list[dict]:
+    """Calculate material needs, estimated purchasing cost, stock and order allocations."""
+    with connect(db_path) as con:
+        lines = con.execute("SELECT product_name,quantity FROM distributor_order_items WHERE order_id=?", (int(order_id),)).fetchall()
+        tracking = {row["material_id"]: dict(row) for row in con.execute("SELECT * FROM order_material_tracking WHERE order_id=?", (int(order_id),)).fetchall()}
+        requirements = []
+        for line in lines:
+            for req in con.execute("SELECT m.id,m.name,m.unit,r.quantity_per_unit FROM product_material_requirements r JOIN raw_materials m ON m.id=r.material_id WHERE r.product_name=? COLLATE NOCASE", (line["product_name"],)):
+                requirements.append((req["id"],req["name"],req["unit"],float(req["quantity_per_unit"])*float(line["quantity"])))
+    totals = {}
+    for material_id,name,unit,quantity in requirements:
+        item = totals.setdefault(material_id,{"material_id":material_id,"material":name,"unit":unit,"required_quantity":0.0})
+        item["required_quantity"] += quantity
+    result = []
+    for material_id,item in totals.items():
+        offers = recommend_suppliers(material_id, db_path)
+        unit_cost = float(offers[0]["landed_unit_cost"]) if offers else 0.0
+        with connect(db_path) as con:
+            stock_row = con.execute("SELECT quantity_on_hand FROM material_inventory WHERE material_id=?", (material_id,)).fetchone()
+            expired = con.execute("SELECT COALESCE(SUM(quantity),0) FROM inventory_batches WHERE material_id=? AND expiry_date IS NOT NULL AND expiry_date<?", (material_id,date.today().isoformat())).fetchone()[0]
+            allocated_elsewhere = con.execute("SELECT COALESCE(SUM(t.allocated_quantity),0) FROM order_material_tracking t JOIN distributor_orders o ON o.id=t.order_id WHERE t.material_id=? AND t.order_id<>? AND o.status NOT IN ('Cancelled','Delivered')", (material_id,int(order_id))).fetchone()[0]
+        available = max(0.0,(float(stock_row[0]) if stock_row else 0.0)-float(expired)-float(allocated_elsewhere))
+        actual = tracking.get(material_id,{})
+        item.update({"estimated_unit_cost":unit_cost,"estimated_cost":round(item["required_quantity"]*unit_cost,2),"available_stock":available,"shortage":max(0,round(item["required_quantity"]-available,3)),"purchased_quantity":float(actual.get("purchased_quantity",0)),"allocated_quantity":float(actual.get("allocated_quantity",0)),"purchased_cost":float(actual.get("purchased_cost",0)),"recommended_supplier":offers[0]["supplier"] if offers else "No quote"})
+        result.append(item)
+    return result
+
+
+def save_order_material_tracking(order_id: int, material_id: int, purchased_quantity: float, allocated_quantity: float, purchased_cost: float, notes: str = "", db_path: str | Path = DB_PATH) -> None:
+    values = (float(purchased_quantity),float(allocated_quantity),float(purchased_cost))
+    if any(value < 0 for value in values):
+        raise BusinessError("Purchased and allocated quantities and costs cannot be negative.")
+    with connect(db_path) as con:
+        if not con.execute("SELECT 1 FROM distributor_orders WHERE id=?", (int(order_id),)).fetchone():
+            raise BusinessError("Order not found.")
+        con.execute("INSERT INTO order_material_tracking(order_id,material_id,purchased_quantity,allocated_quantity,purchased_cost,notes) VALUES(?,?,?,?,?,?) ON CONFLICT(order_id,material_id) DO UPDATE SET purchased_quantity=excluded.purchased_quantity,allocated_quantity=excluded.allocated_quantity,purchased_cost=excluded.purchased_cost,notes=excluded.notes", (int(order_id),int(material_id),*values,notes.strip()))
 
 
 def record_order_payment(order_id: int, amount: float, payment_date: str, payment_type: str, method: str = "Bank transfer", reference: str = "", db_path: str | Path = DB_PATH) -> int:
@@ -360,13 +539,46 @@ def save_inventory_quantity(material_id: int, quantity_on_hand: float, updated_o
         con.execute("INSERT INTO material_inventory(material_id,quantity_on_hand,updated_on,notes) VALUES(?,?,?,?) ON CONFLICT(material_id) DO UPDATE SET quantity_on_hand=excluded.quantity_on_hand,updated_on=excluded.updated_on,notes=excluded.notes", (int(material_id),quantity,updated_on,notes.strip()))
 
 
+def save_inventory_batch(material_id: int, batch_number: str, quantity: float, received_date: str, expiry_date: str | None = None, notes: str = "", db_path: str | Path = DB_PATH) -> int:
+    batch_number = batch_number.strip()
+    quantity = float(quantity)
+    if not batch_number or quantity <= 0:
+        raise BusinessError("Batch number and a positive received quantity are required.")
+    try:
+        date.fromisoformat(received_date)
+        if expiry_date:
+            date.fromisoformat(expiry_date)
+    except ValueError as exc:
+        raise BusinessError("Enter valid received and expiry dates.") from exc
+    with connect(db_path) as con:
+        try:
+            cur = con.execute("INSERT INTO inventory_batches(material_id,batch_number,quantity,received_date,expiry_date,notes) VALUES(?,?,?,?,?,?)", (int(material_id),batch_number,quantity,received_date,expiry_date or None,notes.strip()))
+        except Exception as exc:
+            if "UNIQUE constraint failed" in str(exc):
+                raise BusinessError("That batch number already exists for this material.") from exc
+            raise
+        con.execute("INSERT INTO material_inventory(material_id,quantity_on_hand,updated_on,notes) VALUES(?,?,?,?) ON CONFLICT(material_id) DO UPDATE SET quantity_on_hand=material_inventory.quantity_on_hand+excluded.quantity_on_hand,updated_on=excluded.updated_on,notes=excluded.notes", (int(material_id),quantity,received_date,notes.strip() or "Batch received"))
+        return int(cur.lastrowid)
+
+
+def inventory_alerts(db_path: str | Path = DB_PATH, today: date | None = None, near_expiry_days: int = 60) -> dict:
+    today = today or date.today()
+    with connect(db_path) as con:
+        stock = con.execute("SELECT m.id,m.name,m.unit,m.reorder_level,MAX(0,COALESCE(i.quantity_on_hand,0)-COALESCE((SELECT SUM(b.quantity) FROM inventory_batches b WHERE b.material_id=m.id AND b.expiry_date IS NOT NULL AND b.expiry_date<?),0)) available FROM raw_materials m LEFT JOIN material_inventory i ON i.material_id=m.id ORDER BY m.name", (today.isoformat(),)).fetchall()
+        lots = con.execute("SELECT b.*,m.name material,m.unit FROM inventory_batches b JOIN raw_materials m ON m.id=b.material_id WHERE b.expiry_date IS NOT NULL AND b.expiry_date<=? ORDER BY b.expiry_date", ((today+timedelta(days=near_expiry_days)).isoformat(),)).fetchall()
+    low_stock = [dict(row) for row in stock if float(row["available"]) < float(row["reorder_level"])]
+    near_expiry = [dict(row) for row in lots if date.fromisoformat(row["expiry_date"]) >= today]
+    expired = [dict(row) for row in lots if date.fromisoformat(row["expiry_date"]) < today]
+    return {"low_stock":low_stock,"near_expiry":near_expiry,"expired":expired}
+
+
 def get_large_order_alerts(db_path: str | Path = DB_PATH) -> list[dict]:
     """Flag high-value orders that still need explicit confirmation or advance review."""
     with connect(db_path) as con:
         setting = con.execute("SELECT setting_value FROM business_settings WHERE setting_key='large_order_threshold_inr'").fetchone()
         threshold = float(setting[0]) if setting else 250000.0
-        orders = con.execute("""SELECT o.id,o.order_number,o.status,o.total_value,o.advance_required,d.name distributor,
-            COALESCE(SUM(CASE WHEN p.payment_type='Advance' THEN p.amount ELSE 0 END),0) advance_received
+        orders = con.execute("""SELECT o.id,o.order_number,o.status,o.total_value,o.estimated_material_cost AS advance_required,d.name distributor,
+            COALESCE(SUM(CASE WHEN p.payment_type='Refund' THEN -p.amount ELSE p.amount END),0) advance_received
             FROM distributor_orders o JOIN distributors d ON d.id=o.distributor_id
             LEFT JOIN order_payments p ON p.order_id=o.id
             WHERE o.status IN ('Pending','Confirmed','In Production') GROUP BY o.id HAVING o.total_value>=?
@@ -378,6 +590,8 @@ def get_large_order_alerts(db_path: str | Path = DB_PATH) -> list[dict]:
             reasons.append("Awaiting explicit confirmation")
         if order["advance_received"] + .005 < order["advance_required"]:
             reasons.append(f"Advance {order['advance_received']:.2f} is below required {order['advance_required']:.2f}")
+        elif order["status"] == "Pending":
+            reasons.append("Full raw-material amount received; a person must verify it before production confirmation")
         if reasons:
             alerts.append({**dict(order),"threshold":threshold,"reasons":reasons})
     return alerts
@@ -388,12 +602,15 @@ def get_production_plan(db_path: str | Path = DB_PATH) -> dict:
     with connect(db_path) as con:
         setting = con.execute("SELECT setting_value FROM business_settings WHERE setting_key='large_order_threshold_inr'").fetchone()
         threshold = float(setting[0]) if setting else 250000.0
-        orders = con.execute("""SELECT o.id,o.order_number,o.status,o.total_value,o.advance_required,d.id distributor_id,d.name distributor,
-            COALESCE(SUM(CASE WHEN p.payment_type='Advance' THEN p.amount ELSE 0 END),0) advance_received
+        orders = con.execute("""SELECT o.id,o.order_number,o.status,o.total_value,o.estimated_material_cost AS advance_required,d.id distributor_id,d.name distributor,
+            COALESCE(SUM(CASE WHEN p.payment_type='Refund' THEN -p.amount ELSE p.amount END),0) advance_received,
+            o.advance_verified
             FROM distributor_orders o JOIN distributors d ON d.id=o.distributor_id
             LEFT JOIN order_payments p ON p.order_id=o.id
-            WHERE o.status IN ('Confirmed','In Production') GROUP BY o.id ORDER BY o.order_date,o.order_number""").fetchall()
-        material_rows = con.execute("SELECT m.id,m.name,m.unit,m.reorder_level,COALESCE(i.quantity_on_hand,0) available,i.updated_on FROM raw_materials m LEFT JOIN material_inventory i ON i.material_id=m.id ORDER BY m.name").fetchall()
+            WHERE o.status IN ('Confirmed','In Production') AND o.advance_verified=1 GROUP BY o.id
+            HAVING COALESCE(SUM(CASE WHEN p.payment_type='Refund' THEN -p.amount ELSE p.amount END),0)+.005>=o.estimated_material_cost
+            ORDER BY o.order_date,o.order_number""").fetchall()
+        material_rows = con.execute("SELECT m.id,m.name,m.unit,m.reorder_level,MAX(0,COALESCE(i.quantity_on_hand,0)-COALESCE((SELECT SUM(b.quantity) FROM inventory_batches b WHERE b.material_id=m.id AND b.expiry_date IS NOT NULL AND b.expiry_date<?),0)) available,i.updated_on FROM raw_materials m LEFT JOIN material_inventory i ON i.material_id=m.id ORDER BY m.name", (date.today().isoformat(),)).fetchall()
     included = []
     excluded = []
     demand = {}

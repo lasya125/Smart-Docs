@@ -80,6 +80,16 @@ def initialize_database(db_path: str | Path = DB_PATH) -> None:
             updated_on TEXT NOT NULL DEFAULT CURRENT_DATE,
             notes TEXT NOT NULL DEFAULT ''
         );
+        CREATE TABLE IF NOT EXISTS inventory_batches (
+            id INTEGER PRIMARY KEY,
+            material_id INTEGER NOT NULL REFERENCES raw_materials(id) ON DELETE CASCADE,
+            batch_number TEXT NOT NULL,
+            quantity REAL NOT NULL CHECK(quantity > 0),
+            expiry_date TEXT,
+            received_date TEXT NOT NULL DEFAULT CURRENT_DATE,
+            notes TEXT NOT NULL DEFAULT '',
+            UNIQUE(material_id,batch_number)
+        );
         CREATE TABLE IF NOT EXISTS supplier_quotes (
             id INTEGER PRIMARY KEY,
             supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
@@ -91,7 +101,28 @@ def initialize_database(db_path: str | Path = DB_PATH) -> None:
             quality_rating REAL NOT NULL DEFAULT 3 CHECK(quality_rating BETWEEN 1 AND 5),
             delivery_days INTEGER NOT NULL DEFAULT 7 CHECK(delivery_days >= 0),
             transport_cost REAL NOT NULL DEFAULT 0 CHECK(transport_cost >= 0),
-            notes TEXT NOT NULL DEFAULT ''
+            notes TEXT NOT NULL DEFAULT '',
+            is_approved INTEGER NOT NULL DEFAULT 0 CHECK(is_approved IN (0,1)),
+            minimum_order_quantity REAL NOT NULL DEFAULT 0 CHECK(minimum_order_quantity >= 0),
+            payment_terms TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS invoice_verifications (
+            id INTEGER PRIMARY KEY,
+            invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE RESTRICT,
+            supplier_quote_id INTEGER NOT NULL REFERENCES supplier_quotes(id) ON DELETE RESTRICT,
+            compared_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            invoice_quantity REAL NOT NULL,
+            reference_quantity REAL NOT NULL,
+            quantity_difference REAL NOT NULL,
+            invoice_unit_price REAL NOT NULL,
+            reference_unit_price REAL NOT NULL,
+            unit_price_difference REAL NOT NULL,
+            invoice_total REAL NOT NULL,
+            reference_total REAL NOT NULL,
+            potential_extra_amount REAL NOT NULL CHECK(potential_extra_amount >= 0),
+            status TEXT NOT NULL CHECK(status IN ('Needs review','No discrepancy','Resolved')),
+            resolution_note TEXT NOT NULL DEFAULT '',
+            resolved_at TEXT
         );
         CREATE TABLE IF NOT EXISTS product_material_requirements (
             id INTEGER PRIMARY KEY,
@@ -122,8 +153,11 @@ def initialize_database(db_path: str | Path = DB_PATH) -> None:
             total_value REAL NOT NULL CHECK(total_value >= 0),
             estimated_material_cost REAL NOT NULL DEFAULT 0 CHECK(estimated_material_cost >= 0),
             advance_required REAL NOT NULL DEFAULT 0 CHECK(advance_required >= 0),
+            advance_verified INTEGER NOT NULL DEFAULT 0 CHECK(advance_verified IN (0,1)),
             cancellation_refund_due REAL NOT NULL DEFAULT 0 CHECK(cancellation_refund_due >= 0),
             cancellation_fee REAL NOT NULL DEFAULT 0 CHECK(cancellation_fee >= 0),
+            cancellation_material_cost REAL NOT NULL DEFAULT 0 CHECK(cancellation_material_cost >= 0),
+            cancellation_adjustment_amount REAL NOT NULL DEFAULT 0 CHECK(cancellation_adjustment_amount >= 0),
             cancellation_refund_percent REAL NOT NULL DEFAULT 100 CHECK(cancellation_refund_percent BETWEEN 0 AND 100),
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
@@ -134,6 +168,16 @@ def initialize_database(db_path: str | Path = DB_PATH) -> None:
             quantity REAL NOT NULL CHECK(quantity > 0),
             unit_price REAL NOT NULL CHECK(unit_price >= 0),
             estimated_material_cost REAL NOT NULL DEFAULT 0 CHECK(estimated_material_cost >= 0)
+        );
+        CREATE TABLE IF NOT EXISTS order_material_tracking (
+            id INTEGER PRIMARY KEY,
+            order_id INTEGER NOT NULL REFERENCES distributor_orders(id) ON DELETE CASCADE,
+            material_id INTEGER NOT NULL REFERENCES raw_materials(id) ON DELETE RESTRICT,
+            purchased_quantity REAL NOT NULL DEFAULT 0 CHECK(purchased_quantity >= 0),
+            allocated_quantity REAL NOT NULL DEFAULT 0 CHECK(allocated_quantity >= 0),
+            purchased_cost REAL NOT NULL DEFAULT 0 CHECK(purchased_cost >= 0),
+            notes TEXT NOT NULL DEFAULT '',
+            UNIQUE(order_id,material_id)
         );
         CREATE TABLE IF NOT EXISTS order_payments (
             id INTEGER PRIMARY KEY,
@@ -179,6 +223,7 @@ def initialize_database(db_path: str | Path = DB_PATH) -> None:
         CREATE INDEX IF NOT EXISTS idx_invoice_date ON invoices(invoice_date);
         CREATE INDEX IF NOT EXISTS idx_payment_invoice ON supplier_payments(invoice_id);
         CREATE INDEX IF NOT EXISTS idx_quotes_material ON supplier_quotes(material_id);
+        CREATE INDEX IF NOT EXISTS idx_verification_invoice ON invoice_verifications(invoice_id);
         CREATE INDEX IF NOT EXISTS idx_order_distributor ON distributor_orders(distributor_id);
         """)
         # Add the sample-data marker safely for databases created by older versions.
@@ -194,6 +239,20 @@ def initialize_database(db_path: str | Path = DB_PATH) -> None:
         expense_columns = {row[1] for row in con.execute("PRAGMA table_info(expenses)")}
         if "is_demo" not in expense_columns:
             con.execute("ALTER TABLE expenses ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0 CHECK(is_demo IN (0,1))")
+        quote_columns = {row[1] for row in con.execute("PRAGMA table_info(supplier_quotes)")}
+        if "is_approved" not in quote_columns:
+            con.execute("ALTER TABLE supplier_quotes ADD COLUMN is_approved INTEGER NOT NULL DEFAULT 0 CHECK(is_approved IN (0,1))")
+        if "minimum_order_quantity" not in quote_columns:
+            con.execute("ALTER TABLE supplier_quotes ADD COLUMN minimum_order_quantity REAL NOT NULL DEFAULT 0 CHECK(minimum_order_quantity >= 0)")
+        if "payment_terms" not in quote_columns:
+            con.execute("ALTER TABLE supplier_quotes ADD COLUMN payment_terms TEXT NOT NULL DEFAULT ''")
+        order_columns = {row[1] for row in con.execute("PRAGMA table_info(distributor_orders)")}
+        if "advance_verified" not in order_columns:
+            con.execute("ALTER TABLE distributor_orders ADD COLUMN advance_verified INTEGER NOT NULL DEFAULT 0 CHECK(advance_verified IN (0,1))")
+        if "cancellation_material_cost" not in order_columns:
+            con.execute("ALTER TABLE distributor_orders ADD COLUMN cancellation_material_cost REAL NOT NULL DEFAULT 0 CHECK(cancellation_material_cost >= 0)")
+        if "cancellation_adjustment_amount" not in order_columns:
+            con.execute("ALTER TABLE distributor_orders ADD COLUMN cancellation_adjustment_amount REAL NOT NULL DEFAULT 0 CHECK(cancellation_adjustment_amount >= 0)")
 
 
 def query_df(sql: str, params: tuple = (), db_path: str | Path = DB_PATH):
@@ -207,9 +266,9 @@ def query_df(sql: str, params: tuple = (), db_path: str | Path = DB_PATH):
 def clear_business_data(db_path: str | Path = DB_PATH) -> dict[str, int]:
     """Delete every application-table row, reset row IDs, then verify committed emptiness."""
     delete_order = (
-        "supplier_payments", "invoices", "supplier_quotes", "product_material_requirements",
-        "order_payments", "order_status_history", "distributor_order_items", "distributor_orders",
-        "material_inventory", "distributors", "expenses", "budgets", "raw_materials", "suppliers",
+        "invoice_verifications", "supplier_payments", "invoices", "supplier_quotes", "product_material_requirements",
+        "order_payments", "order_status_history", "distributor_order_items", "order_material_tracking", "distributor_orders",
+        "material_inventory", "inventory_batches", "distributors", "expenses", "budgets", "raw_materials", "suppliers",
         "business_settings",
     )
     with connect(db_path) as con:
@@ -235,9 +294,9 @@ def clear_business_data(db_path: str | Path = DB_PATH) -> dict[str, int]:
 def reset_demo_data(db_path: str | Path = DB_PATH) -> None:
     """Replace records with clearly marked, fictional INR demonstration data."""
     with connect(db_path) as con:
-        for table in ("supplier_payments", "invoices", "supplier_quotes", "product_material_requirements",
-                      "order_payments", "order_status_history", "distributor_order_items", "distributor_orders",
-                      "distributors", "expenses", "budgets", "material_inventory", "raw_materials", "suppliers"):
+        for table in ("invoice_verifications", "supplier_payments", "invoices", "supplier_quotes", "product_material_requirements",
+                      "order_payments", "order_status_history", "distributor_order_items", "order_material_tracking", "distributor_orders",
+                      "distributors", "expenses", "budgets", "material_inventory", "inventory_batches", "raw_materials", "suppliers"):
             con.execute(f"DELETE FROM {table}")
 
         suppliers = [

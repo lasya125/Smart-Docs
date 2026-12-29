@@ -12,7 +12,12 @@ from business import (BusinessError, delete_supplier, extract_invoice_pdf, recor
                       estimate_product_material_cost, EXPENSE_CATEGORIES, recommend_suppliers, record_order_payment,
                       save_distributor, save_invoice, save_product_requirement, save_raw_material,
                       save_expense, save_budget, save_supplier, save_supplier_quote, set_business_setting, set_order_status,
-                      save_inventory_quantity, get_production_plan, get_large_order_alerts, format_inr)
+                      save_inventory_quantity, get_production_plan, get_large_order_alerts, format_inr,
+                      set_supplier_quote_approval, supplier_quotes_for_invoice,
+                      verify_invoice_against_quote, resolve_invoice_verification,
+                      verify_order_advance, order_material_breakdown,
+                      save_order_material_tracking, save_inventory_batch, inventory_alerts,
+                      get_order_payment_issues)
 from database import DB_PATH, clear_business_data, connect, initialize_database, query_df
 from demo_seed import ensure_sample_data
 
@@ -146,8 +151,10 @@ TABLE_COLUMN_LABELS = {
     "total_amount": "Invoice total",
     "total_value": "Order value",
     "estimated_material_cost": "Est. material cost",
-    "advance_required": "Advance required",
-    "net_received": "Payments received",
+    "advance_required": "Required raw-material advance",
+    "required_advance": "Required raw-material advance",
+    "net_received": "Amount received",
+    "remaining_advance": "Remaining amount",
     "credit status": "Credit status",
     "payment_date": "Payment date",
     "record_type": "Record type",
@@ -164,6 +171,35 @@ TABLE_COLUMN_LABELS = {
     "utilisation_percent": "Budget used (%)",
     "overall_score": "Overall score",
     "recommendation": "Recommendation",
+    "approval_status": "Quote approval",
+    "minimum_order_quantity": "Minimum order quantity (MOQ)",
+    "payment_terms": "Payment terms",
+    "total_purchasing_cost": "Total purchasing cost",
+    "advance_verified": "Advance verified",
+    "confirmation_status": "Confirmation status",
+    "amount_received": "Amount received",
+    "payment_status": "Payment status",
+    "payment_verification_status": "Payment verification",
+    "remaining_amount": "Remaining amount",
+    "estimated_unit_cost": "Estimated unit cost",
+    "estimated_cost": "Estimated material cost",
+    "required_quantity": "Required quantity",
+    "available_stock": "Available stock",
+    "shortage": "Shortage",
+    "purchased_quantity": "Purchased quantity",
+    "allocated_quantity": "Allocated quantity",
+    "purchased_cost": "Purchased material cost",
+    "batch_number": "Batch number",
+    "expiry_date": "Expiry date",
+    "cancellation_material_cost": "Purchased material cost",
+    "cancellation_adjustment_amount": "Proposed adjustment",
+    "quantity_difference": "Quantity difference",
+    "unit_price_difference": "Unit price difference",
+    "invoice_total": "Invoice total",
+    "reference_total": "Reference total",
+    "potential_extra_amount": "Potential extra payable",
+    "compared_at": "Compared at",
+    "resolution_note": "Resolution note",
 }
 
 
@@ -173,8 +209,10 @@ def table_status_style(value):
         return "background-color:#fff4df;color:#8a5a00;font-weight:650;border-radius:8px"
     if "overdue" in label or "cancelled" in label or "short" in label or "overspent" in label:
         return "background-color:#fdeceb;color:#a6342b;font-weight:650;border-radius:8px"
-    if label in {"paid", "delivered", "confirmed", "covered", "on time", "recommended"}:
+    if label in {"paid", "delivered", "confirmed", "covered", "on time", "recommended", "approved", "resolved", "no discrepancy"}:
         return "background-color:#e8f5ee;color:#176c48;font-weight:650;border-radius:8px"
+    if label in {"not approved", "unapproved", "needs review"}:
+        return "background-color:#fff4df;color:#8a5a00;font-weight:650;border-radius:8px"
     if label == "alternative" or "sample data" in label or "no history" in label:
         return "background-color:#edf2fb;color:#435e91;font-weight:600;border-radius:8px"
     return ""
@@ -221,9 +259,11 @@ def invoice_frame(search="", status_filter="All"):
         SELECT i.id, s.name AS supplier, i.invoice_number, i.invoice_date, i.due_date,
                i.material, i.quantity, i.unit_price, i.total_amount, i.is_demo,
                COALESCE(SUM(p.amount),0) AS paid,
-               i.total_amount-COALESCE(SUM(p.amount),0) AS outstanding
+               i.total_amount-COALESCE(SUM(p.amount),0) AS outstanding,
+               v.status AS verification_status, v.potential_extra_amount
         FROM invoices i JOIN suppliers s ON s.id=i.supplier_id
         LEFT JOIN supplier_payments p ON p.invoice_id=i.id
+        LEFT JOIN invoice_verifications v ON v.id=(SELECT MAX(v2.id) FROM invoice_verifications v2 WHERE v2.invoice_id=i.id)
         GROUP BY i.id ORDER BY i.invoice_date DESC, i.id DESC
     """)
     if not df.empty:
@@ -365,14 +405,19 @@ elif page == "Suppliers":
 elif page == "Invoices & payments":
     st.title("Invoices & payments")
     st.caption("Review supplier invoices, verify PDF suggestions, and record full or partial payments.")
-    tab_list, tab_new, tab_payment, tab_history = st.tabs(["Invoice register", "Add invoice", "Record payment", "Payment history"])
+    tab_list, tab_new, tab_payment, tab_history, tab_verify = st.tabs(["Invoice register", "Add invoice", "Record payment", "Payment history", "Invoice verification"])
     with tab_list:
         c1, c2 = st.columns([2,1])
         search = c1.text_input("Search invoices", placeholder="Supplier, invoice number, material…")
         status = c2.selectbox("Status", ["All","Pending","Partially paid","Paid","Overdue"])
         invoices = invoice_frame(search, status)
-        invoice_columns = ["supplier","invoice_number","invoice_date","due_date","material","quantity","unit_price","total_amount","paid","outstanding","status","record_type"]
-        show_table(money_columns(invoices[invoice_columns] if not invoices.empty else invoices, ["unit_price","total_amount","paid","outstanding"]), hide_index=True, width="stretch")
+        invoice_columns = ["supplier","invoice_number","invoice_date","due_date","material","quantity","unit_price","total_amount","paid","outstanding","status","verification_status","potential_extra_amount","record_type"]
+        invoice_register = invoices[invoice_columns].copy() if not invoices.empty else invoices
+        if not invoice_register.empty:
+            invoice_register["potential_extra_amount"] = invoice_register["potential_extra_amount"].map(
+                lambda value: money(value) if pd.notna(value) else "—"
+            )
+        show_table(money_columns(invoice_register, ["unit_price","total_amount","paid","outstanding"]), hide_index=True, width="stretch")
         if not invoices.empty:
             chosen = st.selectbox("Invoice details", invoices.id.tolist(), format_func=lambda x: f"{invoices.loc[invoices.id==x,'supplier'].iloc[0]} · {invoices.loc[invoices.id==x,'invoice_number'].iloc[0]}")
             detail = invoices.loc[invoices.id == chosen].iloc[0]
@@ -437,6 +482,78 @@ elif page == "Invoices & payments":
     with tab_history:
         history = query_df("SELECT p.payment_date,s.name supplier,i.invoice_number,p.amount,p.method,p.reference,p.notes,CASE WHEN i.is_demo=1 THEN 'Sample data' ELSE 'Business record' END AS record_type FROM supplier_payments p JOIN invoices i ON i.id=p.invoice_id JOIN suppliers s ON s.id=i.supplier_id ORDER BY p.payment_date DESC,p.id DESC")
         show_table(money_columns(history, ["amount"]), hide_index=True, width="stretch")
+    with tab_verify:
+        st.caption("Compare invoice quantities and unit prices with an approved quotation from the same supplier. A comparison is saved as a reviewable snapshot.")
+        all_invoice_choices = invoice_frame()
+        if all_invoice_choices.empty:
+            st.info("Add a supplier invoice before starting a verification.")
+        else:
+            invoice_id = st.selectbox(
+                "Invoice to verify", all_invoice_choices.id.tolist(), key="verification_invoice_id",
+                format_func=lambda value: f"{all_invoice_choices.loc[all_invoice_choices.id==value,'supplier'].iloc[0]} · {all_invoice_choices.loc[all_invoice_choices.id==value,'invoice_number'].iloc[0]} · {all_invoice_choices.loc[all_invoice_choices.id==value,'material'].iloc[0]}",
+            )
+            candidates = supplier_quotes_for_invoice(int(invoice_id))
+            if not candidates:
+                st.info("No matching supplier quotation exists for this supplier and material. Add a quote under Procurement first.")
+            else:
+                quote_ids = [quote["id"] for quote in candidates]
+                quote_id = st.selectbox(
+                    "Supplier quotation", quote_ids, key="verification_quote_id",
+                    format_func=lambda value: next(
+                        f"{quote['quote_material']} · {quote['quoted_on']} · {money(quote['unit_price'])} / {quote['unit']} · {'Approved' if quote['is_approved'] else 'Not approved'}"
+                        for quote in candidates if quote["id"] == value
+                    ),
+                )
+                selected_quote = next(quote for quote in candidates if quote["id"] == quote_id)
+                if not selected_quote["is_approved"]:
+                    approve = st.checkbox("I reviewed this supplier quotation and approve it for invoice verification.", key=f"approve_quote_{quote_id}")
+                    if st.button("Approve quotation", type="primary", disabled=not approve, key="approve_invoice_quote"):
+                        try:
+                            set_supplier_quote_approval(int(quote_id))
+                            st.success("Quotation approved for invoice verification.")
+                            st.rerun()
+                        except BusinessError as exc:
+                            st.error(str(exc))
+                else:
+                    if st.button("Compare invoice with approved quotation", type="primary", key="compare_invoice_quote"):
+                        try:
+                            verify_invoice_against_quote(int(invoice_id), int(quote_id))
+                            st.success("Invoice comparison saved for review.")
+                            st.rerun()
+                        except BusinessError as exc:
+                            st.error(str(exc))
+
+            verification_history = query_df("""SELECT v.id,v.compared_at,m.name AS quote_material,v.invoice_quantity,v.reference_quantity,
+                v.quantity_difference,v.invoice_unit_price,v.reference_unit_price,v.unit_price_difference,
+                v.invoice_total,v.reference_total,v.potential_extra_amount,v.status,v.resolution_note
+                FROM invoice_verifications v JOIN supplier_quotes q ON q.id=v.supplier_quote_id
+                JOIN raw_materials m ON m.id=q.material_id
+                WHERE v.invoice_id=? ORDER BY v.id DESC""", (int(invoice_id),))
+            if not verification_history.empty:
+                latest = verification_history.iloc[0]
+                st.markdown("#### Latest comparison")
+                if latest.status == "Needs review":
+                    st.warning("Quantity or price differs from the approved quotation. Review the amounts before resolving.")
+                elif latest.status == "Resolved":
+                    st.success("Discrepancy marked resolved.")
+                else:
+                    st.success("Invoice matches the approved quotation.")
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Quantity difference", f"{latest.quantity_difference:+g}")
+                c2.metric("Unit price difference", money(latest.unit_price_difference))
+                c3.metric("Potential extra payable", money(latest.potential_extra_amount))
+                st.caption(f"Invoice {latest.invoice_quantity:g} × {money(latest.invoice_unit_price)} = {money(latest.invoice_total)} · Reference {latest.reference_quantity:g} × {money(latest.reference_unit_price)} = {money(latest.reference_total)}")
+                if latest.status == "Needs review":
+                    resolution_note = st.text_input("Resolution note (optional)", key=f"resolution_note_{int(latest.id)}")
+                    if st.button("Mark discrepancy resolved", type="primary", key=f"resolve_verification_{int(latest.id)}"):
+                        try:
+                            resolve_invoice_verification(int(latest.id), resolution_note)
+                            st.success("Discrepancy marked resolved.")
+                            st.rerun()
+                        except BusinessError as exc:
+                            st.error(str(exc))
+                st.markdown("#### Verification history")
+                show_table(money_columns(verification_history, ["invoice_unit_price","reference_unit_price","invoice_total","reference_total","potential_extra_amount"]), hide_index=True, width="stretch")
 
 elif page == "Procurement":
     st.title("Smart procurement")
@@ -464,6 +581,39 @@ elif page == "Procurement":
             if not materials.empty:
                 materials["record_type"] = materials.is_demo.map({1: "Sample data", 0: "Business record"})
             show_table(materials[["name","unit","reorder_level","notes","record_type"]] if not materials.empty else materials, hide_index=True, width="stretch")
+            stock_alerts = inventory_alerts()
+            if stock_alerts["low_stock"]:
+                st.warning(f"{len(stock_alerts['low_stock'])} material(s) are below their reorder level.")
+                show_table(pd.DataFrame(stock_alerts["low_stock"]), hide_index=True, width="stretch")
+            if stock_alerts["expired"]:
+                st.error(f"{len(stock_alerts['expired'])} batch(es) are past expiry; check stock before allocation.")
+                show_table(pd.DataFrame(stock_alerts["expired"]), hide_index=True, width="stretch")
+            if stock_alerts["near_expiry"]:
+                st.warning(f"{len(stock_alerts['near_expiry'])} batch(es) expire within 60 days.")
+                show_table(pd.DataFrame(stock_alerts["near_expiry"]), hide_index=True, width="stretch")
+            if not materials.empty:
+                st.markdown("#### Receive a material batch")
+                with st.form("inventory_batch_add"):
+                    batch_material = st.selectbox("Material", materials.id.tolist(), format_func=lambda value: materials.loc[materials.id == value, "name"].iloc[0])
+                    b1,b2,b3 = st.columns(3)
+                    batch_number = b1.text_input("Batch number *")
+                    batch_quantity = b2.number_input("Quantity received", min_value=.001, value=1.0, step=1.0)
+                    batch_received = b3.date_input("Received date", date.today())
+                    batch_has_expiry = st.checkbox("Batch has an expiry date", value=True)
+                    batch_expiry = st.date_input("Expiry date", date.today() + timedelta(days=365)) if batch_has_expiry else None
+                    batch_notes = st.text_input("Batch notes")
+                    batch_submit = st.form_submit_button("Save batch and add to available stock")
+                if batch_submit:
+                    try:
+                        save_inventory_batch(int(batch_material), batch_number, batch_quantity, batch_received.isoformat(), batch_expiry.isoformat() if batch_expiry else None, batch_notes)
+                        st.success("Batch saved and stock updated.")
+                        st.rerun()
+                    except BusinessError as exc:
+                        st.error(str(exc))
+                batches = query_df("SELECT m.name material,m.unit,b.batch_number,b.quantity,b.received_date,b.expiry_date,b.notes FROM inventory_batches b JOIN raw_materials m ON m.id=b.material_id ORDER BY b.expiry_date,b.batch_number")
+                if not batches.empty:
+                    st.markdown("#### Inventory batches")
+                    show_table(batches, hide_index=True, width="stretch")
     with tab_quotes:
         if suppliers.empty or materials.empty:
             st.info("Add at least one supplier and one raw material before recording quotes.")
@@ -480,11 +630,14 @@ elif page == "Procurement":
                 quality = c4.slider("Quality rating", min_value=1.0, max_value=5.0, value=3.0, step=.1)
                 delivery = c5.number_input("Delivery days", min_value=0, value=7, step=1)
                 transport = c6.number_input("Transport total (₹)", min_value=0.0, value=0.0, step=100.0)
+                c7, c8 = st.columns(2)
+                moq = c7.number_input("Minimum order quantity (MOQ)", min_value=0.0, value=1.0, step=1.0, help="Set the supplier's minimum purchasable quantity.")
+                payment_terms = c8.text_input("Payment terms", placeholder="e.g. 30% advance, balance before dispatch")
                 notes = st.text_input("Quote notes")
                 submit = st.form_submit_button("Save quote", type="primary")
             if submit:
                 try:
-                    save_supplier_quote(dict(supplier_id=supplier_id, material_id=material_id, quoted_on=quoted_on.isoformat(), unit_price=price, quote_quantity=quote_quantity, discount_percent=discount, quality_rating=quality, delivery_days=delivery, transport_cost=transport, notes=notes))
+                    save_supplier_quote(dict(supplier_id=supplier_id, material_id=material_id, quoted_on=quoted_on.isoformat(), unit_price=price, quote_quantity=quote_quantity, minimum_order_quantity=moq, payment_terms=payment_terms, discount_percent=discount, quality_rating=quality, delivery_days=delivery, transport_cost=transport, notes=notes))
                     st.success("Supplier quote saved.")
                     st.rerun()
                 except BusinessError as exc:
@@ -493,7 +646,7 @@ elif page == "Procurement":
         if materials.empty:
             st.info("Add raw materials and supplier quotes to compare purchasing options.")
         else:
-            st.caption("All available supplier quotes, ranked by the app's current balance of landed cost, quality, delivery speed, and transport.")
+            st.caption("Total purchasing cost applies the discount at the stated MOQ; when MOQ is unspecified it uses the quoted quantity. Transport is added once. The recommended supplier has the highest score: landed cost 40%, quality 30%, delivery time 20%, and transport cost 10%. The recommendation remains advisory.")
             comparison_rows = []
             for _, material_row in materials.iterrows():
                 material_offers = recommend_suppliers(int(material_row.id))
@@ -501,17 +654,21 @@ elif page == "Procurement":
                     comparison_rows.append({
                         "material": material_row["name"], "supplier": offer["supplier"], "unit": offer["unit"],
                         "unit_price": offer["unit_price"], "discount_percent": offer["discount_percent"],
+                        "minimum_order_quantity": offer["minimum_order_quantity"], "payment_terms": offer.get("payment_terms", "") or "Not specified",
+                        "total_purchasing_cost": offer["total_purchasing_cost"],
                         "landed_unit_cost": offer["landed_unit_cost"], "quality_rating": offer["quality_rating"],
                         "delivery_days": offer["delivery_days"], "transport_cost": offer["transport_cost"],
                         "overall_score": offer["score"], "recommendation": "Recommended" if rank == 0 else "Alternative",
+                        "approval_status": "Approved" if offer["is_approved"] else "Not approved",
                     })
             if comparison_rows:
                 comparison = pd.DataFrame(comparison_rows)
                 st.markdown("#### All materials")
-                compare_columns = ["material","supplier","unit_price","discount_percent","landed_unit_cost","quality_rating","delivery_days","transport_cost","overall_score","recommendation"]
+                compare_columns = ["material","supplier","minimum_order_quantity","payment_terms","unit_price","discount_percent","transport_cost","total_purchasing_cost","landed_unit_cost","quality_rating","delivery_days","overall_score","recommendation","approval_status"]
                 comparison = comparison[compare_columns]
-                comparison = money_columns(comparison, ["unit_price","landed_unit_cost","transport_cost"])
+                comparison = money_columns(comparison, ["unit_price","total_purchasing_cost","landed_unit_cost","transport_cost"])
                 comparison["discount_percent"] = comparison.discount_percent.map(lambda value: f"{value:g}%")
+                comparison["minimum_order_quantity"] = comparison.minimum_order_quantity.map(lambda value: f"{value:g}" if value else "Not specified")
                 comparison["quality_rating"] = comparison.quality_rating.map(lambda value: f"{value:g} / 5")
                 comparison["delivery_days"] = comparison.delivery_days.map(lambda value: f"{value} days")
                 comparison["overall_score"] = comparison.overall_score.map(lambda value: f"{value:g} / 100")
@@ -527,12 +684,15 @@ elif page == "Procurement":
                     st.success(f"Highest balanced score: {best['supplier']} · {best['score']}/100")
                     st.caption(best["score_explanation"])
                     quote_df = pd.DataFrame(offers)
-                    quote_columns = ["supplier","quoted_on","unit_price","discount_percent","landed_unit_cost","quality_rating","delivery_days","transport_cost","score"]
-                    show_table(money_columns(quote_df[quote_columns], ["unit_price","landed_unit_cost","transport_cost"]), hide_index=True, width="stretch")
+                    quote_df["approval_status"] = quote_df.is_approved.map({1:"Approved",0:"Not approved"})
+                    quote_df["minimum_order_quantity"] = quote_df.minimum_order_quantity.map(lambda value: f"{value:g}" if value else "Not specified")
+                    quote_columns = ["supplier","quoted_on","minimum_order_quantity","payment_terms","unit_price","discount_percent","total_purchasing_cost","landed_unit_cost","quality_rating","delivery_days","transport_cost","score","approval_status"]
+                    show_table(money_columns(quote_df[quote_columns], ["unit_price","total_purchasing_cost","landed_unit_cost","transport_cost"]), hide_index=True, width="stretch")
                 else:
                     st.info("No quotes are available for this material yet.")
-                cheapest = min(offers, key=lambda item: item["landed_unit_cost"])
-                st.info(f"Lowest estimated landed unit cost is {cheapest['supplier']} at {money(cheapest['landed_unit_cost'])}; the balanced score also weighs quality, delivery speed, and transport.")
+                if offers:
+                    cheapest = min(offers, key=lambda item: item["landed_unit_cost"])
+                    st.info(f"Lowest estimated landed unit cost is {cheapest['supplier']} at {money(cheapest['landed_unit_cost'])}; the recommendation can differ because quality, delivery, and transport also count.")
     with tab_recipe:
         if materials.empty:
             st.info("Create raw materials before configuring product requirements.")
@@ -637,27 +797,87 @@ elif page == "Distributors & orders":
                 if submit:
                     try:
                         order_id, total, advance = create_distributor_order(int(distributor_id), order_number, order_date.isoformat(), items)
-                        st.success(f"Order created · Value {money(total)} · Required advance {money(advance)} (based on estimated raw material cost and current policy).")
+                        st.success(f"Order created · Value {money(total)} · Full raw-material amount required before confirmation: {money(advance)}.")
                     except BusinessError as exc:
                         st.error(str(exc))
-        orders = query_df("""SELECT o.id,o.order_number,d.name distributor,o.order_date,o.status,o.delivered_date,o.credit_due_date,o.total_value,o.estimated_material_cost,o.advance_required,
+        orders = query_df("""SELECT o.id,o.order_number,d.name distributor,o.order_date,o.status,o.advance_verified,o.delivered_date,o.credit_due_date,o.total_value,o.estimated_material_cost,o.estimated_material_cost AS required_advance,
+            o.cancellation_refund_due,o.cancellation_material_cost,o.cancellation_adjustment_amount,
             COALESCE(SUM(CASE WHEN p.payment_type='Refund' THEN -p.amount ELSE p.amount END),0) AS net_received
             FROM distributor_orders o JOIN distributors d ON d.id=o.distributor_id LEFT JOIN order_payments p ON p.order_id=o.id GROUP BY o.id ORDER BY o.order_date DESC""")
+        payment_issues = get_order_payment_issues()
+        if payment_issues:
+            st.warning(f"{len(payment_issues)} existing confirmed/production order(s) need manual payment review. No order status or payment history was changed.")
+            issue_frame = pd.DataFrame(payment_issues)
+            show_table(money_columns(issue_frame[["order_number","distributor","status","required_advance","amount_received","remaining_amount","payment_status"]], ["required_advance","amount_received","remaining_amount"]), hide_index=True, width="stretch")
         if not orders.empty:
             orders["balance"] = (orders.total_value - orders.net_received).clip(lower=0)
+            orders["remaining_advance"] = (orders.required_advance - orders.net_received).clip(lower=0)
+            issue_map = {int(item["id"]):item for item in payment_issues}
+            def payment_label(row):
+                if int(row.id) in issue_map:
+                    return "Manual review required"
+                if row.status == "Pending":
+                    return "Verified; pending confirmation" if row.advance_verified else ("Full amount received; verify" if row.net_received + .005 >= row.required_advance else "Advance incomplete")
+                if row.status == "Cancelled":
+                    return "Not applicable · cancelled"
+                if row.status == "Delivered" and not row.advance_verified:
+                    return "Historical · not workflow verified"
+                return "Verified"
+            orders["payment_verification_status"] = orders.apply(payment_label, axis=1)
+            orders["confirmation_status"] = orders.apply(lambda row: "Payment review required" if int(row.id) in issue_map else ("Confirmed Production" if row.status in {"Confirmed","In Production","Delivered"} and row.advance_verified else ("Pending confirmation" if row.status in {"Pending","Confirmed"} else row.status)), axis=1)
             orders["credit status"] = orders.apply(lambda r: "Cancelled" if r.status == "Cancelled" else ("Overdue" if r.status == "Delivered" and r.credit_due_date and r.credit_due_date < date.today().isoformat() and r.balance > .005 else ("Due in 60 days" if r.status == "Delivered" else "Not delivered")), axis=1)
             st.subheader("Order register")
-            order_columns = ["order_number","distributor","order_date","status","delivered_date","credit_due_date","total_value","estimated_material_cost","advance_required","net_received","balance","credit status"]
-            show_table(money_columns(orders[order_columns], ["total_value","estimated_material_cost","advance_required","net_received","balance"]), hide_index=True, width="stretch")
+            order_columns = ["order_number","distributor","order_date","confirmation_status","payment_verification_status","delivered_date","credit_due_date","total_value","estimated_material_cost","required_advance","net_received","remaining_advance","balance","credit status"]
+            show_table(money_columns(orders[order_columns], ["total_value","estimated_material_cost","required_advance","net_received","remaining_advance","balance"]), hide_index=True, width="stretch")
             st.subheader("Update an order")
             order_id = st.selectbox("Order", orders.id.tolist(), format_func=lambda value: f"{orders.loc[orders.id==value,'order_number'].iloc[0]} · {orders.loc[orders.id==value,'distributor'].iloc[0]}")
             selected_order = orders.loc[orders.id == order_id].iloc[0]
+            received = float(selected_order.net_received)
+            required_advance = float(selected_order.required_advance)
+            payment_status = "Received and verified" if selected_order.advance_verified and received + .005 >= required_advance else ("Received · verification required" if received + .005 >= required_advance else "Awaiting full raw-material cost")
+            p1,p2,p3,p4 = st.columns(4)
+            p1.metric("Required raw-material advance", money(required_advance))
+            p2.metric("Amount received", money(received))
+            p3.metric("Remaining amount", money(max(0, required_advance-received)))
+            p4.metric("Payment status", payment_status)
+            breakdown = order_material_breakdown(int(order_id))
+            st.markdown("#### Required material breakdown")
+            if breakdown:
+                breakdown_frame = pd.DataFrame(breakdown)
+                show_table(money_columns(breakdown_frame, ["estimated_unit_cost","estimated_cost","purchased_cost"]), hide_index=True, width="stretch")
+                short = breakdown_frame[breakdown_frame.shortage > 0]
+                if not short.empty:
+                    st.warning("Material shortages are shown against current stock. Review purchasing or allocation before production.")
+            else:
+                st.info("No material requirements are configured for this order's products.")
+            if not bool(selected_order.advance_verified):
+                if received + .005 < required_advance:
+                    st.info(f"Order stays in Pending Confirmation until {money(max(0, required_advance-received))} more is received and verified.")
+                elif st.button("Verify received raw-material advance", type="primary", key=f"verify_order_advance_{int(order_id)}"):
+                    try:
+                        verify_order_advance(int(order_id))
+                        st.success("Full required raw-material cost verified. The order is eligible for Confirmed Production.")
+                        st.rerun()
+                    except BusinessError as exc:
+                        st.error(str(exc))
+            if int(order_id) in issue_map:
+                st.error("This saved order status conflicts with the current payment-first rule. Review the payment record, then verify full receipt or return the order to Pending.")
+                if st.button("Return order to Pending for manual review", key=f"return_pending_{int(order_id)}"):
+                    try:
+                        set_order_status(int(order_id), "Pending")
+                        st.success("Order returned to Pending. Payment history was not changed.")
+                        st.rerun()
+                    except BusinessError as exc:
+                        st.error(str(exc))
             if selected_order.status != "Cancelled":
                 c1,c2,c3 = st.columns(3)
-                new_status = c1.selectbox("Status", ["Pending","Confirmed","In Production","Delivered"], index=["Pending","Confirmed","In Production","Delivered"].index(selected_order.status) if selected_order.status in ["Pending","Confirmed","In Production","Delivered"] else 0)
+                status_options = ["Pending Confirmation","Confirmed Production","In Production","Delivered"]
+                current_display = "Confirmed Production" if selected_order.status == "Confirmed" and selected_order.advance_verified else ("Pending Confirmation" if selected_order.status in {"Pending","Confirmed"} else selected_order.status)
+                new_status_display = c1.selectbox("Status", status_options, index=status_options.index(current_display) if current_display in status_options else 0)
                 delivered_date = c2.date_input("Delivery date", date.today(), key="order_delivery_date")
                 if c3.button("Save status", type="primary"):
                     try:
+                        new_status = {"Pending Confirmation":"Pending","Confirmed Production":"Confirmed"}.get(new_status_display,new_status_display)
                         set_order_status(int(order_id), new_status, delivered_date.isoformat())
                         st.success("Order status updated.")
                         st.rerun()
@@ -665,7 +885,7 @@ elif page == "Distributors & orders":
                         st.error(str(exc))
                 with st.expander("Record an order payment or refund"):
                     payment_type = st.selectbox("Payment type", ["Advance","Settlement"])
-                    amount = st.number_input("Amount (₹)", min_value=.01, value=max(.01, float(selected_order.advance_required if payment_type == "Advance" else selected_order.balance)), step=100.0, key="order_payment_amount")
+                    amount = st.number_input("Amount (₹)", min_value=.01, value=max(.01, float(selected_order.required_advance if payment_type == "Advance" else selected_order.balance)), step=100.0, key="order_payment_amount")
                     pay_date = st.date_input("Payment date", date.today(), key="order_payment_date")
                     method = st.selectbox("Payment method", ["Bank transfer","Credit card","Cash","Cheque","Other"], key="order_payment_method")
                     reference = st.text_input("Reference", key="order_payment_reference")
@@ -677,6 +897,22 @@ elif page == "Distributors & orders":
                         except BusinessError as exc:
                             st.error(str(exc))
                 cancel_reason = st.text_input("Cancellation reason (recorded in order history)", key="cancel_reason")
+                if breakdown:
+                    with st.expander("Record materials purchased or allocated to this order"):
+                        tracking_material = st.selectbox("Material", [item["material_id"] for item in breakdown], format_func=lambda value: next(item["material"] for item in breakdown if item["material_id"] == value), key="tracking_material")
+                        tracking_row = next(item for item in breakdown if item["material_id"] == tracking_material)
+                        tc1,tc2,tc3 = st.columns(3)
+                        purchased_qty = tc1.number_input("Purchased quantity", min_value=0.0, value=float(tracking_row["purchased_quantity"]), key="purchased_qty")
+                        allocated_qty = tc2.number_input("Allocated quantity", min_value=0.0, value=float(tracking_row["allocated_quantity"]), key="allocated_qty")
+                        purchased_cost = tc3.number_input("Actual material purchase cost (₹)", min_value=0.0, value=float(tracking_row["purchased_cost"]), key="purchased_cost")
+                        tracking_note = st.text_input("Purchase/allocation note", key="tracking_note")
+                        if st.button("Save material commitment", key="save_material_tracking"):
+                            try:
+                                save_order_material_tracking(int(order_id), int(tracking_material), purchased_qty, allocated_qty, purchased_cost, tracking_note)
+                                st.success("Order material commitment saved.")
+                                st.rerun()
+                            except BusinessError as exc:
+                                st.error(str(exc))
                 if st.button("Cancel order using current policy", key="cancel_order"):
                     try:
                         refund = cancel_distributor_order(int(order_id), reason=cancel_reason)
@@ -685,7 +921,7 @@ elif page == "Distributors & orders":
                     except BusinessError as exc:
                         st.error(str(exc))
             else:
-                st.info(f"Refund due: {money(selected_order.cancellation_refund_due)}")
+                st.info(f"Cancellation review · purchased material cost {money(selected_order.cancellation_material_cost)} · proposed material adjustment {money(selected_order.cancellation_adjustment_amount)} · refund due for review {money(selected_order.cancellation_refund_due)}. No refund is issued automatically.")
                 refund_paid = query_df("SELECT COALESCE(SUM(amount),0) n FROM order_payments WHERE order_id=? AND payment_type='Refund'", (int(order_id),)).iloc[0,0]
                 refund_due = max(0, float(selected_order.cancellation_refund_due) - float(refund_paid))
                 if refund_due > .005:
@@ -706,7 +942,25 @@ elif page == "Distributors & orders":
             show_table(status_history, hide_index=True, width="stretch")
     with tab_production:
         st.subheader("Production commitments and material readiness")
-        st.caption("Recommendations are advisory. A Minvit Pharma team member decides whether and when to release production.")
+        st.caption("An order stays in Pending Confirmation until its full estimated raw-material cost is received and manually verified. Confirmed Production is then available for a human to select.")
+        if payment_issues:
+            st.error("Orders below are excluded from production commitments until a person reviews and resolves the payment gate.")
+            issue_frame = pd.DataFrame(payment_issues)
+            show_table(money_columns(issue_frame[["order_number","distributor","status","required_advance","amount_received","remaining_amount","payment_status"]], ["required_advance","amount_received","remaining_amount"]), hide_index=True, width="stretch")
+        pending_orders = query_df("""SELECT o.id,o.order_number,d.name distributor,o.estimated_material_cost AS required_advance,
+            COALESCE(SUM(CASE WHEN p.payment_type='Refund' THEN -p.amount ELSE p.amount END),0) AS amount_received,
+            o.advance_verified
+            FROM distributor_orders o JOIN distributors d ON d.id=o.distributor_id
+            LEFT JOIN order_payments p ON p.order_id=o.id WHERE o.status='Pending' GROUP BY o.id ORDER BY o.order_date,o.order_number""")
+        if not pending_orders.empty:
+            pending_orders["payment_status"] = pending_orders.apply(lambda row: "Received and verified" if row.advance_verified and row.amount_received + .005 >= row.required_advance else ("Awaiting verification" if row.amount_received + .005 >= row.required_advance else "Payment incomplete"), axis=1)
+            st.markdown("**Pending confirmation**")
+            show_table(money_columns(pending_orders[["order_number","distributor","required_advance","amount_received","payment_status"]], ["required_advance","amount_received"]), hide_index=True, width="stretch")
+            pending_id = st.selectbox("Review pending order materials", pending_orders.id.tolist(), format_func=lambda value: f"{pending_orders.loc[pending_orders.id==value,'order_number'].iloc[0]} · {pending_orders.loc[pending_orders.id==value,'distributor'].iloc[0]}", key="pending_production_order")
+            pending_breakdown = order_material_breakdown(int(pending_id))
+            show_table(money_columns(pd.DataFrame(pending_breakdown), ["estimated_unit_cost","estimated_cost","purchased_cost"]), hide_index=True, width="stretch")
+        else:
+            st.success("No distributor orders are waiting for raw-material advance verification.")
         plan = get_production_plan()
         alerts = get_large_order_alerts()
         if alerts:
@@ -759,21 +1013,18 @@ elif page == "Distributors & orders":
     with tab_policy:
         with connect(DB_PATH) as con:
             settings = {
-                "advance_material_coverage_percent":100.0,
                 "cancellation_refund_percent":100.0,
                 "cancellation_fee":0.0,
                 "large_order_threshold_inr":250000.0,
             }
             settings.update({row["setting_key"]:float(row["setting_value"]) for row in con.execute("SELECT setting_key,setting_value FROM business_settings")})
-        st.markdown("Policy changes apply to new orders or cancellations from this point onward. Existing orders retain their cancellation calculation.")
+        st.markdown("Every new order requires the full estimated raw-material cost before production confirmation. Cancellation policy changes apply to new cancellations; existing orders keep their saved calculation.")
         with st.form("order_policy"):
-            coverage = st.slider("Advance as a percentage of estimated raw material cost", 0.0, 100.0, settings["advance_material_coverage_percent"], 1.0)
             refund_percent = st.slider("Cancellation refund percentage of payments received", 0.0, 100.0, settings["cancellation_refund_percent"], 1.0)
             fee = st.number_input("Cancellation fee (₹)", min_value=0.0, value=settings["cancellation_fee"], step=100.0)
             large_threshold = st.number_input("Large-order review threshold (₹)", min_value=0.0, value=settings["large_order_threshold_inr"], step=25000.0)
             submit = st.form_submit_button("Save order policies", type="primary")
         if submit:
-            set_business_setting("advance_material_coverage_percent", coverage)
             set_business_setting("cancellation_refund_percent", refund_percent)
             set_business_setting("cancellation_fee", fee)
             set_business_setting("large_order_threshold_inr", large_threshold)
