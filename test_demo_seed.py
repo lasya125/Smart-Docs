@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from business import save_supplier
+from business import get_order_payment_issues
 from database import clear_business_data, connect, initialize_database
 from demo_seed import ensure_sample_data
 
@@ -37,6 +38,16 @@ class DemoSeedTests(unittest.TestCase):
         self.assertEqual(counts["order_payments"], 6)
         self.assertEqual(counts["expenses"], 5)
         self.assertEqual(counts["budgets"], 10)
+        with connect(self.db_path) as con:
+            underfunded = con.execute("""SELECT o.status,o.estimated_material_cost,
+                COALESCE(SUM(p.amount),0) received FROM distributor_orders o
+                LEFT JOIN order_payments p ON p.order_id=o.id
+                WHERE o.order_number='DEMO-ORD-2102' GROUP BY o.id""").fetchone()
+            confirmed = con.execute("SELECT status,advance_verified FROM distributor_orders WHERE order_number='DEMO-ORD-2106'").fetchone()
+        self.assertEqual(underfunded["status"], "Pending")
+        self.assertLess(underfunded["received"], underfunded["estimated_material_cost"])
+        self.assertEqual((confirmed["status"],confirmed["advance_verified"]), ("Confirmed",1))
+        self.assertFalse(any(issue["order_number"] == "DEMO-ORD-2102" for issue in get_order_payment_issues(self.db_path)))
         self.assertEqual(ensure_sample_data(self.db_path)["status"], "already_initialized")
         self.assertEqual(self.counts(), counts)
 

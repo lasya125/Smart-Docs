@@ -21,6 +21,7 @@ from business import (
     save_supplier,
     save_supplier_quote,
     set_order_status,
+    verify_order_advance,
 )
 from database import DB_PATH, connect
 
@@ -201,27 +202,16 @@ def ensure_sample_data(db_path: str | Path = DB_PATH) -> dict:
                 added["orders"] += 1
             order_ids[row["order_number"]] = order_id
 
-            if "Cancelled" in row["status_flow"]:
-                with connect(db_path) as con:
-                    status = con.execute("SELECT status FROM distributor_orders WHERE id=?", (order_id,)).fetchone()["status"]
-                if status != "Cancelled":
-                    cancel_distributor_order(order_id, db_path=db_path, reason=row["cancel_reason"])
-            else:
-                rank = {"Pending": 0, "Confirmed": 1, "In Production": 2, "Delivered": 3}
-                for status in row["status_flow"]:
-                    with connect(db_path) as con:
-                        current = con.execute("SELECT status FROM distributor_orders WHERE id=?", (order_id,)).fetchone()["status"]
-                    if current != "Cancelled" and rank.get(current, -1) < rank[status]:
-                        event_date = row.get("delivered_date") if status == "Delivered" else None
-                        set_order_status(order_id, status, event_date, db_path)
-
+            # Insert the demonstration payments before applying their requested
+            # statuses. The business layer remains the sole authority for the
+            # payment-first gate; underfunded sample orders stay Pending.
             for payment in row["payments"]:
                 with connect(db_path) as con:
                     exists = con.execute("SELECT 1 FROM order_payments WHERE reference=?", (payment["reference"],)).fetchone()
-                    order = con.execute("SELECT advance_required FROM distributor_orders WHERE id=?", (order_id,)).fetchone()
+                    order = con.execute("SELECT estimated_material_cost FROM distributor_orders WHERE id=?", (order_id,)).fetchone()
                 if exists:
                     continue
-                amount = float(order["advance_required"]) if payment["amount_inr"] == "advance_required" else float(payment["amount_inr"])
+                amount = float(order["estimated_material_cost"]) if payment["amount_inr"] == "advance_required" else float(payment["amount_inr"])
                 payment_id = record_order_payment(
                     order_id, amount, payment["date"], payment["type"],
                     reference=payment["reference"], db_path=db_path,
@@ -229,6 +219,32 @@ def ensure_sample_data(db_path: str | Path = DB_PATH) -> dict:
                 with connect(db_path) as con:
                     con.execute("UPDATE order_payments SET notes=? WHERE id=?", ("Fictional demonstration payment.", payment_id))
                 added["order_payments"] += 1
+
+            if "Cancelled" in row["status_flow"]:
+                with connect(db_path) as con:
+                    status = con.execute("SELECT status FROM distributor_orders WHERE id=?", (order_id,)).fetchone()["status"]
+                if status != "Cancelled":
+                    cancel_distributor_order(order_id, db_path=db_path, reason=row["cancel_reason"])
+            else:
+                with connect(db_path) as con:
+                    order = con.execute("""SELECT o.status,o.estimated_material_cost,o.advance_verified,
+                        COALESCE(SUM(CASE WHEN p.payment_type='Refund' THEN -p.amount ELSE p.amount END),0) AS received
+                        FROM distributor_orders o LEFT JOIN order_payments p ON p.order_id=o.id
+                        WHERE o.id=? GROUP BY o.id""", (order_id,)).fetchone()
+                fully_funded = float(order["received"]) + .005 >= float(order["estimated_material_cost"])
+                if not fully_funded:
+                    if order["status"] in {"Confirmed", "In Production", "Delivered"}:
+                        set_order_status(order_id, "Pending", db_path=db_path)
+                    continue
+                if not order["advance_verified"]:
+                    verify_order_advance(order_id, db_path=db_path)
+                rank = {"Pending": 0, "Confirmed": 1, "In Production": 2, "Delivered": 3}
+                for status in row["status_flow"]:
+                    with connect(db_path) as con:
+                        current = con.execute("SELECT status FROM distributor_orders WHERE id=?", (order_id,)).fetchone()["status"]
+                    if current != "Cancelled" and rank.get(current, -1) < rank[status]:
+                        event_date = row.get("delivered_date") if status == "Delivered" else None
+                        set_order_status(order_id, status, event_date, db_path)
 
         marker.write_text(f"Minvit Pharma sample data version {SEED_VERSION}\n", encoding="utf-8")
         return {"status": "initialized", "added": added}

@@ -81,7 +81,7 @@
   ],
   "distributor_orders": [
     {"order_number":"DEMO-ORD-2101","distributor":"Family Nutrition Supply","order_date":"2026-09-25","product":"DEMO · Zinc Tablet Pack (100 tablets)","quantity":500,"unit_price_inr":145,"status_flow":["Confirmed","In Production","Delivered"],"delivered_date":"2026-10-01","payments":[{"date":"2026-10-01","type":"Advance","amount_inr":20000,"reference":"DEMO-PAY-2101-ADV"},{"date":"2026-11-25","type":"Settlement","amount_inr":52500,"reference":"DEMO-PAY-2101-SET"}]},
-    {"order_number":"DEMO-ORD-2102","distributor":"Regional Wellness Trade","order_date":"2026-12-20","product":"DEMO · Protein Powder Pouch (1 kg)","quantity":600,"unit_price_inr":1100,"status_flow":["Confirmed","In Production"],"payments":[{"date":"2026-12-21","type":"Advance","amount_inr":200000,"reference":"DEMO-PAY-2102-ADV"}]},
+    {"order_number":"DEMO-ORD-2102","distributor":"Regional Wellness Trade","order_date":"2026-12-20","product":"DEMO · Protein Powder Pouch (1 kg)","quantity":600,"unit_price_inr":1100,"status_flow":[],"payments":[{"date":"2026-12-21","type":"Advance","amount_inr":200000,"reference":"DEMO-PAY-2102-ADV"}]},
     {"order_number":"DEMO-ORD-2103","distributor":"HealthFirst Distributors","order_date":"2026-12-21","product":"DEMO · Children's Vitamin Syrup (100 ml bottle)","quantity":1500,"unit_price_inr":180,"status_flow":[],"payments":[]},
     {"order_number":"DEMO-ORD-2104","distributor":"VitaPlus Distribution","order_date":"2026-09-25","product":"DEMO · Animal Nutrition Supplement (1 kg)","quantity":500,"unit_price_inr":420,"status_flow":["Confirmed","In Production","Delivered"],"delivered_date":"2026-10-01","payments":[{"date":"2026-10-01","type":"Advance","amount_inr":25000,"reference":"DEMO-PAY-2104-ADV"},{"date":"2026-12-10","type":"Settlement","amount_inr":185000,"reference":"DEMO-PAY-2104-SET"}]},
     {"order_number":"DEMO-ORD-2105","distributor":"NutriCare Wholesale","order_date":"2026-12-10","product":"DEMO · Zinc Tablet Pack (100 tablets)","quantity":300,"unit_price_inr":145,"status_flow":["Cancelled"],"cancel_reason":"Fictional demo cancellation before an advance was received; no refund was due.","payments":[]},
@@ -114,6 +114,6 @@
   },
   "production_plan_examples": [
     {"order_number":"DEMO-ORD-2106","expected_status":"Confirmed","description":"Fully funded iron tablet order; 18 kg ferrous fumarate demand against 8 kg sample inventory, showing a 10 kg shortage."},
-    {"order_number":"DEMO-ORD-2102","expected_status":"In Production","description":"Large protein order with an advance below the configured requirement; the existing rules flag it and hold it out of the recommended confirmed commitment total."}
+    {"order_number":"DEMO-ORD-2102","expected_status":"Pending","description":"Large protein order with an incomplete raw-material advance; it remains pending until the full amount is received and verified."}
   ]
 }
